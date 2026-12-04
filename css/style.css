@@ -1007,3 +1007,13 @@ img { max-width: 100%; display: block; }
   .ld-peta.animasi .ld-jalur li::before, .ld-peta.animasi .ld-titik { animation: none !important; }
 }
 @media print { .ld-nav, .ld-wa-melayang, .ld-pita-admin { display: none !important; } }
+
+/* Editor kursus: harga & harga coret sejajar, awalan "Rp", pratinjau harga */
+.harga-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: end; }
+.harga-grid .label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.input-rp { position: relative; }
+.input-rp > span { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--teks-2); font-weight: 600; font-size: 14px; pointer-events: none; }
+.input-rp > .input { padding-left: 42px; font-variant-numeric: tabular-nums; }
+.pratinjau-harga { margin-top: 10px; padding: 10px 12px; border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--garis-2); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; color: var(--teks-2); }
+.pratinjau-harga .ldk-harga b { font-size: 17px; color: var(--teks); }
+.pratinjau-harga .pratinjau-catatan { flex-basis: 100%; color: var(--peringatan-teks); }
