@@ -30,7 +30,8 @@
     outbox: [], sinkron: { jalan: false, gagal: 0, timer: null },
     unduh: new Set(), unduhCache: new Map(), chart: {},
     masuk: { email: '', ingat: true, hitung: null },
-    publik: null
+    publik: null,
+    landing: { data: null, kat: '', cari: '', batas: 9, memuat: false, galat: '', detailHash: '' }
   };
   const I = {}; // indeks turunan dari S.data
   const VIEW_ADMIN = ['editor', 'member'];
@@ -241,17 +242,21 @@
     p.then(lepas, lepas);
     return p;
   }
-  /** GET publik (branding + Client ID Google). Sekaligus "membangunkan" container GAS sebelum login. */
-  async function ambilPublik() {
+  /**
+   * GET publik tanpa token. 'publik' = branding + Client ID Google; 'landing' = itu semua + katalog kelas.
+   * Sekaligus "membangunkan" container GAS sebelum login.
+   */
+  async function ambilPublik(aksi) {
+    aksi = aksi === 'landing' ? 'landing' : 'publik';
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = setTimeout(() => { if (ctrl) ctrl.abort(); }, 25000);
     const t0 = performance.now();
     try {
-      const res = await fetch(API_URL + (API_URL.indexOf('?') > -1 ? '&' : '?') + 'action=publik', { credentials: 'omit', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+      const res = await fetch(API_URL + (API_URL.indexOf('?') > -1 ? '&' : '?') + 'action=' + aksi, { credentials: 'omit', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
       let j = null;
       try { j = JSON.parse(await res.text()); } catch (x) { }
       if (!j) throw galatKode('Backend tidak mengembalikan JSON. Periksa deployment Web App (Execute as: Me, Who has access: Anyone).', 'SERVER');
-      catatTelemetri('publik', performance.now() - t0, j.ms);
+      catatTelemetri(aksi, performance.now() - t0, j.ms);
       if (!j.success) throw galatKode(j.message || 'Gagal memuat konfigurasi.', j.kode || 'SERVER');
       return j.data;
     } catch (e) {
@@ -335,7 +340,7 @@
     try { localStorage.setItem('et_tema', t); } catch (e) { }
     const gelap = t === 'gelap' || (t === 'sistem' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.setAttribute('data-theme', gelap ? 'dark' : 'light');
-    const ik = $('#ikonTema'); if (ik) ik.className = gelap ? 'bi bi-sun' : 'bi bi-moon-stars';
+    $$('[data-ikon-tema]').forEach(ik => { ik.className = gelap ? 'bi bi-sun' : 'bi bi-moon-stars'; });
     Object.keys(S.chart).forEach(k => { try { S.chart[k].destroy(); } catch (e) { } delete S.chart[k]; });
     if (S.data) { tandaiKotor(); renderUlang(true); }
   }
@@ -355,8 +360,10 @@
   }
   function tampil(layar) {
     $('#layarInfo').hidden = layar !== 'info';
+    $('#layarLanding').hidden = layar !== 'landing';
     $('#layarMasuk').hidden = layar !== 'masuk';
     $('#aplikasi').hidden = layar !== 'app';
+    if (layar !== 'landing' && S.data) breadcrumb(); // judul tab kembali ke halaman aplikasi
   }
   function tampilInfo(html) { $('#layarInfo').innerHTML = '<div class="info-kartu">' + html + '</div>'; tampil('info'); }
 
@@ -379,19 +386,22 @@
     }
     const pub = LS.get('publik', null);
     if (pub && pub.pengaturan) { S.publik = pub; terapkanMerek(pub.pengaturan); }
-    muatPublik(); // paralel: branding terbaru + membangunkan container GAS
+    const ld = LS.get('landing', null);
+    if (ld && ld.data) S.landing.data = ld.data; // katalog terakhir tampil seketika, lalu disegarkan
     const lokal = ambilSesiLokal();
+    // Paralel: branding terbaru (+ katalog untuk pengunjung) sekaligus membangunkan container GAS
+    if (lokal && lokal.token && !hashLanding()) muatPublik(); else muatLanding();
     if (lokal && lokal.token) {
       const snap = LS.get('snap_' + kunciUser(lokal.email), null);
       if (snap && snap.data) { mulaiSesi(lokal.token, snap.data, { ingat: lokal.ingat, dariSnapshot: true }); return; }
-      tampilMemuat();
+      if (hashLanding()) tampilLanding(); else tampilMemuat();
       server('muatAwal', lokal.token).then(r => {
         if (r.tokenBaru) simpanToken(r.tokenBaru, lokal.email, lokal.ingat);
         mulaiSesi(r.tokenBaru || lokal.token, r.data, { ingat: lokal.ingat });
-      }).catch(e => { if (e.kode !== 'SESI_HABIS') { tampilMasuk(); toast(e.message, 'galat'); } });
+      }).catch(e => { if (e.kode !== 'SESI_HABIS') { layarPublik(); toast(e.message, 'galat'); } });
       return;
     }
-    tampilMasuk();
+    layarPublik();
   }
   function tampilMemuat() {
     tampilInfo('<span class="logo logo-besar" data-logo>E</span><h1 data-nama-app>EduTrack Pro</h1><p class="teks-2"><i class="bi bi-arrow-repeat putar"></i> Menghubungkan ke server…</p>');
@@ -422,7 +432,8 @@
     S.outbox = LS.get('outbox_' + kunciUser(data.user.email), []); // antrean progres offline milik user ini
     terapkanData(data);
     bangunNav();
-    tampil('app');
+    if (location.hash === '#masuk') aturHash('', true); // selesai masuk: bersihkan penanda layar masuk
+    if (hashLanding()) tampilLanding(); else tampil('app');
     const terakhir = LS.get('rute_' + kunciUser(data.user.email), null);
     const rute = terakhir && terakhir[0] && bolehRute(terakhir[0]) ? terakhir : ['beranda', {}];
     go(rute[0], rute[1] || {}, { catat: false });
@@ -488,7 +499,298 @@
     try { if (window.google && google.accounts && google.accounts.id) google.accounts.id.disableAutoSelect(); } catch (e) { }
     S.token = null; S.data = null; S.riwayat = [];
     Object.keys(S.chart).forEach(k => { try { S.chart[k].destroy(); } catch (e) { } delete S.chart[k]; });
-    tampilMasuk();
+    aturHash('', true);
+    layarPublik();
+    window.scrollTo(0, 0);
+  }
+
+  // ==========================================================================
+  // 6b. LANDING PAGE PUBLIK — katalog kelas untuk calon pembeli
+  //     Rute hash: (kosong) = landing · #masuk = layar masuk · #landing = landing walau sudah masuk
+  //     · #kelas=ID = landing + detail kelas terbuka (tautan untuk dibagikan)
+  // ==========================================================================
+  function hashKelas() { const m = location.hash.match(/^#kelas=([\w-]{1,40})$/); return m ? m[1] : ''; }
+  const hashLanding = () => location.hash === '#landing' || !!hashKelas();
+  const pengaturanLd = () => (S.data && S.data.pengaturan) || (S.publik && S.publik.pengaturan) || null;
+  function landingAktif() { const p = pengaturanLd(); return !p || p.LANDING_AKTIF !== 'tidak'; }
+  function aturHash(h, ganti) {
+    const url = location.pathname + location.search + (h || '');
+    try { history[ganti ? 'replaceState' : 'pushState'](null, '', url); } catch (e) { }
+  }
+  /** Layar untuk pengunjung yang belum masuk. */
+  function layarPublik() {
+    if (location.hash === '#masuk' || !landingAktif()) tampilMasuk(); else tampilLanding();
+  }
+  /** Tombol Kembali/Maju browser & hash yang diketik manual. */
+  let jadwalHash = 0;
+  function terapkanHash() {
+    cancelAnimationFrame(jadwalHash);
+    jadwalHash = requestAnimationFrame(() => {
+      if (hashLanding()) { if ($('#layarLanding').hidden) { tampilLanding(); window.scrollTo(0, 0); } else bukaDetailDariHash(); return; }
+      if (S.token) { if (S.data && $('#aplikasi').hidden) { tampil('app'); renderUlang(); window.scrollTo(0, 0); } return; }
+      layarPublik();
+    });
+  }
+  function nomorWa() { const p = pengaturanLd(); const n = p && String(p.KONTAK_WA || ''); return /^\d{8,15}$/.test(n) ? n : ''; }
+  function tautanWa(teks) { const n = nomorWa(); return n ? 'https://wa.me/' + n + '?text=' + encodeURIComponent(teks) : ''; }
+  function durasiPanjang(m) {
+    m = Math.round(Number(m) || 0);
+    if (!m) return '';
+    if (m < 60) return m + ' menit';
+    const j = Math.floor(m / 60), s = m % 60;
+    return j + ' jam' + (s ? ' ' + s + ' menit' : '');
+  }
+  function urlKelas(id) { return location.origin + location.pathname + '#kelas=' + encodeURIComponent(id); }
+
+  function muatLanding() {
+    if (S.landing.memuat) return;
+    S.landing.memuat = true; S.landing.galat = '';
+    ambilPublik('landing').then(d => {
+      if (!d) return;
+      if (d.perluSetup) {
+        if (!S.token) tampilInfo('<span class="logo logo-besar">E</span><h1>Backend belum di-setup</h1><p class="teks-2">Buka editor Apps Script, pilih fungsi <b>setupAppEnvironment</b>, lalu klik Run. Setelah selesai, muat ulang halaman ini.</p>');
+        return;
+      }
+      S.publik = Object.assign({}, S.publik || {}, { pengaturan: d.pengaturan, auth: d.auth || {}, waktu: Date.now() });
+      LS.set('publik', S.publik);
+      if (d.landing) { S.landing.data = d.landing; S.landing.waktu = Date.now(); LS.set('landing', { waktu: Date.now(), data: d.landing }); }
+      if (!S.data) terapkanMerek(d.pengaturan);
+      if (!$('#layarLanding').hidden) { if (!S.token && !landingAktif() && !hashLanding()) tampilMasuk(); else renderLanding(); }
+      if (!$('#layarMasuk').hidden) { siapkanGoogle(); $('#btnKeLanding').hidden = !landingAktif(); }
+    }).catch(e => {
+      if (e.kode === 'METODE') { // backend versi lama belum punya aksi landing → tetap tampil dengan branding saja
+        S.landing.data = S.landing.data || { kursus: [], paket: [], statistik: {} };
+        return muatPublik().then(() => { if (!$('#layarLanding').hidden) renderLanding(); });
+      }
+      console.warn('[EduTrack] landing:', e.message);
+      S.landing.galat = e.message;
+      if (!$('#layarLanding').hidden) renderLanding();
+      if (!$('#layarMasuk').hidden && !S.publik) toast(e.message, 'peringatan', { durasi: 9000 });
+    }).finally(() => { S.landing.memuat = false; });
+  }
+
+  function tampilLanding() {
+    tampil('landing');
+    renderLanding();
+    // Tampil seketika dari data terakhir, lalu disegarkan diam-diam (murah: server menyajikan dari cache)
+    if (!S.landing.memuat && Date.now() - (S.landing.waktu || 0) > 5000) muatLanding();
+  }
+
+  function renderLanding() {
+    const el = $('#layarLanding'); if (!el) return;
+    const P = pengaturanLd(), L = S.landing.data, D = P || {};
+    const nama = D.NAMA_APP || 'EduTrack Pro';
+    const fokus = document.activeElement && document.activeElement.id === 'ldCari' ? document.activeElement.selectionStart : -1;
+    const adaPaket = !!(L && L.paket && L.paket.length);
+    const wa = tautanWa('Halo, saya ingin bertanya tentang kelas di ' + nama + '.');
+    const kontak = D.KONTAK_EMAIL || '';
+    const st = (L && L.statistik) || {};
+    const fakta = [
+      st.kelas ? '<li><b>' + angkaID(st.kelas, 0) + '</b> kelas</li>' : '',
+      st.modul ? '<li><b>' + angkaID(st.modul, 0) + '</b> modul</li>' : '',
+      st.menit >= 60 ? '<li><b>' + angkaID(Math.floor(st.menit / 60), 0) + '</b> jam materi</li>' : (st.menit ? '<li><b>' + st.menit + '</b> menit materi</li>' : ''),
+      st.member ? '<li><b>' + angkaID(st.member, 0) + '+</b> member belajar</li>' : ''
+    ].join('');
+    const faq = String(D.LANDING_FAQ || '').split('\n').map(b => { const i = b.indexOf('|'); return i > 0 ? [b.slice(0, i).trim(), b.slice(i + 1).trim()] : null; }).filter(x => x && x[0] && x[1]).slice(0, 20);
+    const testi = String(D.LANDING_TESTIMONI || '').split('\n').map(b => b.split('|').map(s => s.trim())).filter(p => p.length >= 2 && p[0] && p[p.length - 1]).slice(0, 9)
+      .map(p => ({ nama: p[0], ket: p.length >= 3 ? p[1] : '', isi: p.slice(p.length >= 3 ? 2 : 1).join(' | ') }));
+    const tombolAkun = S.token
+      ? '<button type="button" class="btn btn-utama btn-sm" data-act="ke-dasbor"><i class="bi bi-grid-1x2"></i> Buka dasbor</button>'
+      : '<button type="button" class="btn btn-utama btn-sm" data-act="ke-masuk"><i class="bi bi-box-arrow-in-right"></i> Masuk</button>';
+    const menu = [['ldKelas', 'Kelas'], adaPaket ? ['ldPaket', 'Paket hemat'] : null, ['ldCara', 'Cara mulai'], faq.length ? ['ldFaq', 'Tanya jawab'] : null].filter(Boolean);
+
+    el.innerHTML =
+      (isAdmin() ? '<div class="ld-pita-admin"><i class="bi bi-eye"></i> Pratinjau landing page. Ubah teksnya di <b>Pengaturan → Landing page</b>.</div>' : '') +
+      '<header class="ld-nav"><div class="ld-wrap ld-nav-isi">' +
+      '<button type="button" class="ld-merek" data-act="ld-gulir" data-ke="atas" aria-label="' + esc(nama) + ', ke atas"><span class="logo" data-logo>E</span><b data-nama-app>' + esc(nama) + '</b></button>' +
+      '<nav class="ld-menu" aria-label="Bagian halaman">' + menu.map(m => '<button type="button" data-act="ld-gulir" data-ke="' + m[0] + '">' + m[1] + '</button>').join('') + '</nav>' +
+      '<div class="ld-nav-kanan"><button type="button" class="ikon-btn" data-act="tema" aria-label="Ganti tema terang/gelap"><i class="bi ' + (document.documentElement.getAttribute('data-theme') === 'dark' ? 'bi-sun' : 'bi-moon-stars') + '" data-ikon-tema></i></button>' + tombolAkun + '</div>' +
+      '</div></header>' +
+
+      '<main id="ldUtama">' +
+      '<section class="ld-hero"><div class="ld-wrap ld-hero-isi">' +
+      '<div class="ld-hero-teks">' +
+      (P ? (D.TAGLINE ? '<p class="ld-tagline">' + esc(D.TAGLINE) + '</p>' : '') +
+        '<h1>' + esc(D.LANDING_JUDUL || 'Kuasai keterampilan baru, satu modul setiap kali') + '</h1>' +
+        '<p class="ld-sub">' + esc(D.LANDING_SUB || '') + '</p>'
+        : '<div class="skel" style="height:22px;width:40%"></div><div class="skel mt-3" style="height:56px"></div><div class="skel mt-2" style="height:56px;width:80%"></div><div class="skel mt-4" style="height:20px;width:90%"></div>') +
+      '<div class="ld-cta"><button type="button" class="btn btn-utama ld-btn-besar" data-act="ld-gulir" data-ke="ldKelas">' + esc(D.LANDING_TOMBOL || 'Lihat semua kelas') + '</button>' +
+      (wa ? '<a class="btn btn-garis ld-btn-besar" href="' + esc(wa) + '" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i> Tanya admin</a>'
+        : (S.token ? '' : '<button type="button" class="btn btn-garis ld-btn-besar" data-act="ke-masuk">Sudah membeli? Masuk</button>')) + '</div>' +
+      (fakta ? '<ul class="ld-fakta">' + fakta + '</ul>' : '') +
+      '</div>' + ldPetaHtml(L) + '</div></section>' +
+
+      '<section class="ld-bagian" id="ldKelas" aria-labelledby="ldKelasJudul"><div class="ld-wrap">' +
+      '<div class="ld-kepala"><div><h2 id="ldKelasJudul">Pilih kelas</h2><p>Setiap kelas berisi modul berurutan. Buka detailnya untuk melihat isi kelas sebelum membeli.</p></div>' +
+      '<div class="input-ikon ld-cari"><i class="bi bi-search" aria-hidden="true"></i><input class="input" id="ldCari" type="search" data-ketik="ld-cari" placeholder="Cari kelas" aria-label="Cari kelas" autocomplete="off" value="' + esc(S.landing.cari) + '"></div></div>' +
+      '<div id="ldKatWrap">' + ldKategoriHtml() + '</div>' +
+      '<div id="ldGrid">' + ldGridHtml() + '</div>' +
+      '</div></section>' +
+
+      (adaPaket ? '<section class="ld-bagian ld-bagian-paket" id="ldPaket" aria-labelledby="ldPaketJudul"><div class="ld-wrap">' +
+        '<div class="ld-kepala"><div><h2 id="ldPaketJudul">Paket hemat</h2><p>Ambil beberapa kelas sekaligus dengan satu kali bayar.</p></div></div>' +
+        '<div class="ld-paket-daftar">' + L.paket.map(ldPaketHtml).join('') + '</div></div></section>' : '') +
+
+      '<section class="ld-bagian" id="ldCara" aria-labelledby="ldCaraJudul"><div class="ld-wrap">' +
+      '<div class="ld-kepala"><div><h2 id="ldCaraJudul">Cara mulai belajar</h2><p>Tiga langkah dari memilih kelas sampai membuka modul pertama.</p></div></div>' +
+      '<ol class="ld-langkah">' +
+      '<li><span class="ld-langkah-no">1</span><h3>Pilih kelas</h3><p>Lihat detail dan daftar modulnya, lalu klik <b>Beli</b>.</p></li>' +
+      '<li><span class="ld-langkah-no">2</span><h3>Selesaikan pembayaran</h3><p>Anda diarahkan ke halaman pembayaran Lynk. Akses kelas dibuka otomatis setelah pembayaran berhasil.</p></li>' +
+      '<li><span class="ld-langkah-no">3</span><h3>Masuk dengan email pembeli</h3><p>Ketik email yang dipakai saat membeli, masukkan kode 6 digit dari email, dan mulai dari modul pertama.</p></li>' +
+      '</ol>' +
+      '<ul class="ld-manfaat">' +
+      '<li><i class="bi bi-signpost-split" aria-hidden="true"></i><div><b>Roadmap berurutan</b><p>Modul terbuka satu per satu, jadi Anda selalu tahu apa yang dipelajari berikutnya.</p></div></li>' +
+      '<li><i class="bi bi-graph-up-arrow" aria-hidden="true"></i><div><b>Progres tersimpan otomatis</b><p>Lanjutkan dari modul terakhir, di HP maupun laptop.</p></div></li>' +
+      '<li><i class="bi bi-collection-play" aria-hidden="true"></i><div><b>Video, dokumen, dan tugas</b><p>Semua materi kelas ada di satu tempat dan bisa diunduh bila tersedia.</p></div></li>' +
+      '<li><i class="bi bi-envelope-check" aria-hidden="true"></i><div><b>Masuk tanpa kata sandi</b><p>Cukup email dan kode 6 digit yang dikirim ke email Anda.</p></div></li>' +
+      '</ul></div></section>' +
+
+      (testi.length ? '<section class="ld-bagian" id="ldTesti" aria-labelledby="ldTestiJudul"><div class="ld-wrap">' +
+        '<div class="ld-kepala"><div><h2 id="ldTestiJudul">Kata mereka yang sudah belajar</h2></div></div>' +
+        '<div class="ld-testi">' + testi.map(t => '<figure><blockquote>' + esc(t.isi) + '</blockquote><figcaption><span class="avatar kecil">' + esc(inisial(t.nama)) + '</span><span><b>' + esc(t.nama) + '</b>' + (t.ket ? '<small>' + esc(t.ket) + '</small>' : '') + '</span></figcaption></figure>').join('') + '</div></div></section>' : '') +
+
+      (faq.length ? '<section class="ld-bagian" id="ldFaq" aria-labelledby="ldFaqJudul"><div class="ld-wrap ld-faq-isi">' +
+        '<div><h2 id="ldFaqJudul">Tanya jawab</h2><p class="teks-2 mt-2">Pertanyaan Anda belum terjawab?</p>' +
+        (wa ? '<a class="btn btn-garis btn-sm mt-3" href="' + esc(wa) + '" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i> Chat admin</a>' : (kontak ? '<a class="btn btn-garis btn-sm mt-3" href="mailto:' + esc(kontak) + '" target="_blank" rel="noopener"><i class="bi bi-envelope"></i> Email admin</a>' : '')) + '</div>' +
+        '<div class="ld-faq">' + faq.map((f, i) => '<details' + (i === 0 ? ' open' : '') + '><summary>' + esc(f[0]) + '<i class="bi bi-plus-lg" aria-hidden="true"></i></summary><p>' + esc(f[1]) + '</p></details>').join('') + '</div>' +
+        '</div></section>' : '') +
+
+      '<section class="ld-penutup"><div class="ld-wrap ld-penutup-isi"><div><h2>Mulai dari modul pertama hari ini</h2><p>Pilih kelas yang paling Anda butuhkan sekarang. Modul berikutnya terbuka saat Anda siap.</p></div>' +
+      '<div class="ld-cta"><button type="button" class="btn btn-putih ld-btn-besar" data-act="ld-gulir" data-ke="ldKelas">Pilih kelas</button>' +
+      (S.token ? '' : '<button type="button" class="btn btn-hero ld-btn-besar" data-act="ke-masuk">Sudah membeli? Masuk</button>') + '</div></div></section>' +
+      '</main>' +
+
+      '<footer class="ld-kaki"><div class="ld-wrap ld-kaki-isi"><div class="ld-merek-kaki"><span class="logo" data-logo>E</span><div><b>' + esc(nama) + '</b><small>' + esc(D.TAGLINE || '') + '</small></div></div>' +
+      '<div class="ld-kontak">' + (wa ? '<a href="' + esc(wa) + '" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i> +' + esc(nomorWa()) + '</a>' : '') + (kontak ? '<a href="mailto:' + esc(kontak) + '" target="_blank" rel="noopener"><i class="bi bi-envelope"></i> ' + esc(kontak) + '</a>' : '') + '</div>' +
+      '<small class="teks-2">© ' + new Date().getFullYear() + ' ' + esc(nama) + '</small></div></footer>' +
+      (wa ? '<a class="ld-wa-melayang" href="' + esc(wa) + '" target="_blank" rel="noopener" aria-label="Chat admin lewat WhatsApp"><i class="bi bi-whatsapp"></i></a>' : '');
+
+    terapkanMerek(P || {});
+    if (fokus > -1) { const i = $('#ldCari'); if (i) { i.focus({ preventScroll: true }); try { i.setSelectionRange(fokus, fokus); } catch (e) { } } }
+    document.title = nama + (D.TAGLINE ? ' — ' + D.TAGLINE : '');
+    bukaDetailDariHash();
+  }
+
+  /** Visual hero: roadmap kelas sungguhan (judul modul pertama) yang "tergambar" saat halaman dibuka. */
+  function ldPetaHtml(L) {
+    const list = (L && L.kursus) || [];
+    const k = list.find(x => x.silabus && x.silabus.length >= 3) || null;
+    const langkah = k ? k.silabus.slice(0, 5).map(m => ({ judul: m.judul, menit: m.durasi_menit }))
+      : [{ judul: 'Kenali dasar-dasarnya' }, { judul: 'Praktik terpandu' }, { judul: 'Studi kasus' }, { judul: 'Proyek akhir' }];
+    const total = k ? k.silabus.length : langkah.length;
+    const kini = Math.min(2, langkah.length - 2);
+    const w = warnaKat(k ? k.kategori : '');
+    const durasi = k ? durasiPanjang(k.total_menit) : '';
+    const animasi = L && !S.landing.animasi; // gerak hanya sekali: saat katalog pertama kali tampil
+    if (animasi) S.landing.animasi = true;
+    return '<figure class="ld-peta' + (animasi ? ' animasi' : '') + '" aria-label="' + (k ? 'Contoh roadmap kelas ' + esc(k.judul) : 'Contoh roadmap kelas') + '">' +
+      '<div class="ld-peta-kepala"><span class="ld-peta-ikon ' + w.g + '"><i class="bi ' + w.ikon + '" aria-hidden="true"></i></span><div class="ld-peta-judul"><b>' + esc(k ? k.judul : 'Contoh roadmap kelas') + '</b><small>' + total + ' modul' + (durasi ? ', ' + durasi : '') + '</small></div></div>' +
+      '<ol class="ld-jalur">' + langkah.map((m, i) => {
+        const st = i < kini ? 'selesai' : i === kini ? 'kini' : 'kunci';
+        const ket = st === 'selesai' ? 'Selesai' : st === 'kini' ? 'Sedang dipelajari' : 'Terbuka setelah modul sebelumnya';
+        return '<li class="' + st + '" style="--i:' + i + '"><span class="ld-titik">' + (st === 'selesai' ? '<i class="bi bi-check-lg"></i>' : st === 'kunci' ? '<i class="bi bi-lock-fill"></i>' : '') + '</span>' +
+          '<span class="ld-jalur-teks"><b>' + esc(m.judul) + '</b><small>' + ket + (m.menit ? ', ' + m.menit + ' menit' : '') + '</small></span></li>';
+      }).join('') + '</ol>' +
+      (total > langkah.length ? '<p class="ld-jalur-sisa">dan ' + (total - langkah.length) + ' modul lagi</p>' : '') +
+      '<figcaption>Begini isi kelas di dalam portal: modul terbuka satu per satu sesuai urutan.</figcaption></figure>';
+  }
+
+  function ldKursusTersaring() {
+    const L = S.landing.data; if (!L) return [];
+    const q = S.landing.cari.trim().toLowerCase(), kat = S.landing.kat;
+    return (L.kursus || []).filter(k => (!kat || k.kategori === kat) && (!q || (k.judul + ' ' + k.kategori + ' ' + k.creator + ' ' + k.deskripsi).toLowerCase().includes(q)));
+  }
+  function ldKategoriHtml() {
+    const L = S.landing.data;
+    const kat = [...new Set(((L && L.kursus) || []).map(k => k.kategori).filter(Boolean))];
+    if (kat.length < 2) return '';
+    return '<div class="ld-kat" role="group" aria-label="Saring kategori">' + [''].concat(kat).map(c => '<button type="button" data-act="ld-kat" data-v="' + esc(c) + '" aria-pressed="' + (S.landing.kat === c) + '">' + esc(c || 'Semua') + '</button>').join('') + '</div>';
+  }
+  function ldGridHtml() {
+    const L = S.landing.data;
+    if (!L) {
+      if (S.landing.galat) return '<div class="ld-kosong"><i class="bi bi-wifi-off" aria-hidden="true"></i><h3>Daftar kelas belum bisa dimuat</h3><p>' + esc(S.landing.galat) + '</p><button type="button" class="btn btn-ghost" data-act="ld-muat-ulang"><i class="bi bi-arrow-clockwise"></i> Coba lagi</button></div>';
+      return '<div class="ld-grid" aria-busy="true">' + [0, 1, 2].map(() => '<div class="ldk"><div class="skel" style="aspect-ratio:16/9;border-radius:0"></div><div class="ldk-isi"><div class="skel" style="height:18px;width:40%"></div><div class="skel" style="height:24px"></div><div class="skel" style="height:40px"></div></div></div>').join('') + '</div>';
+    }
+    const semua = L.kursus || [];
+    if (!semua.length) {
+      const wa = tautanWa('Halo, kapan kelas baru dibuka?');
+      return '<div class="ld-kosong"><i class="bi bi-hourglass-split" aria-hidden="true"></i><h3>Kelas sedang disiapkan</h3><p>Belum ada kelas yang dibuka untuk umum. Tanyakan jadwalnya ke admin.</p>' + (wa ? '<a class="btn btn-ghost" href="' + esc(wa) + '" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i> Tanya admin</a>' : '') + '</div>';
+    }
+    const list = ldKursusTersaring();
+    if (!list.length) return '<div class="ld-kosong"><i class="bi bi-search" aria-hidden="true"></i><h3>Tidak ada kelas yang cocok</h3><p>Coba kata lain, atau tampilkan semua kelas.</p><button type="button" class="btn btn-ghost" data-act="ld-reset">Tampilkan semua kelas</button></div>';
+    const tampak = list.slice(0, S.landing.batas);
+    return '<div class="ld-grid">' + tampak.map(ldKartuHtml).join('') + '</div>' +
+      (list.length > tampak.length ? '<div class="text-center mt-4"><button type="button" class="btn btn-garis" data-act="ld-lebih">Tampilkan ' + Math.min(9, list.length - tampak.length) + ' kelas lagi</button></div>' : '');
+  }
+  function renderLdGrid() {
+    const g = $('#ldGrid'); if (g) g.innerHTML = ldGridHtml();
+    const k = $('#ldKatWrap'); if (k) k.innerHTML = ldKategoriHtml();
+  }
+  function hargaHtml(harga, normal, kelas) {
+    if (!harga) return '';
+    const hemat = normal > harga ? Math.round((normal - harga) / normal * 100) : 0;
+    return '<div class="' + kelas + '">' + (hemat ? '<s>' + esc(rupiah(normal)) + '</s>' : '') + '<b>' + esc(rupiah(harga)) + '</b>' + (hemat ? '<span class="ld-hemat">Hemat ' + hemat + '%</span>' : '') + '</div>';
+  }
+  /** Tombol beli: Lynk bila ada; bila tidak, tanya admin lewat WhatsApp/email. */
+  function tombolBeliHtml(k, kelasBtn) {
+    if (k.url_beli && urlValid(k.url_beli)) return '<a class="btn btn-utama ' + kelasBtn + '" href="' + esc(k.url_beli) + '" target="_blank" rel="noopener" aria-label="Beli kelas ' + esc(k.judul) + '"><i class="bi bi-bag"></i> Beli kelas</a>';
+    const wa = tautanWa('Halo, saya ingin ikut kelas "' + k.judul + '". Bagaimana cara mendaftarnya?');
+    if (wa) return '<a class="btn btn-utama ' + kelasBtn + '" href="' + esc(wa) + '" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i> Daftar via admin</a>';
+    const email = (pengaturanLd() || {}).KONTAK_EMAIL;
+    if (email) return '<a class="btn btn-utama ' + kelasBtn + '" href="mailto:' + esc(email) + '?subject=' + encodeURIComponent('Pendaftaran kelas: ' + k.judul) + '" target="_blank" rel="noopener"><i class="bi bi-envelope"></i> Daftar via email</a>';
+    return '';
+  }
+  function ldKartuHtml(k) {
+    const durasi = durasiPanjang(k.total_menit);
+    return '<article class="ldk">' +
+      '<button type="button" class="ldk-sampul" data-act="ld-detail" data-id="' + esc(k.id_kursus) + '" aria-label="Lihat detail kelas ' + esc(k.judul) + '">' + sampulHtml(k) + '</button>' +
+      '<div class="ldk-isi"><div class="ldk-meta">' + chipKat(k.kategori) + '<span class="ldk-level">' + esc(k.level) + '</span>' + (k.rating ? '<span class="rating"><i class="bi bi-star-fill"></i> ' + angkaID(k.rating) + '</span>' : '') + '</div>' +
+      '<h3><button type="button" data-act="ld-detail" data-id="' + esc(k.id_kursus) + '">' + esc(k.judul) + '</button></h3>' +
+      (k.deskripsi ? '<p class="potong-2">' + esc(k.deskripsi) + '</p>' : '') +
+      '<ul class="ldk-info"><li><i class="bi bi-list-ol" aria-hidden="true"></i> ' + (k.jumlah_modul || 0) + ' modul</li>' + (durasi ? '<li><i class="bi bi-clock" aria-hidden="true"></i> ' + durasi + '</li>' : '') + (k.creator ? '<li><i class="bi bi-person" aria-hidden="true"></i> ' + esc(k.creator) + '</li>' : '') + '</ul></div>' +
+      '<div class="ldk-kaki">' + hargaHtml(k.harga, k.harga_normal, 'ldk-harga') +
+      '<div class="ldk-aksi"><button type="button" class="btn btn-garis btn-sm" data-act="ld-detail" data-id="' + esc(k.id_kursus) + '">Lihat isi</button>' + tombolBeliHtml(k, 'btn-sm') + '</div></div>' +
+      '</article>';
+  }
+  function ldPaketHtml(p) {
+    const beli = p.url_beli && urlValid(p.url_beli) ? '<a class="btn btn-utama ld-btn-besar" href="' + esc(p.url_beli) + '" target="_blank" rel="noopener" aria-label="Beli ' + esc(p.judul) + '"><i class="bi bi-bag"></i> Beli paket</a>'
+      : (tautanWa('Halo, saya tertarik dengan paket "' + p.judul + '".') ? '<a class="btn btn-utama ld-btn-besar" href="' + esc(tautanWa('Halo, saya tertarik dengan paket "' + p.judul + '".')) + '" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i> Tanya admin</a>' : '');
+    return '<article class="ld-paket"><div class="ld-paket-info"><span class="chip emas"><i class="bi bi-gift"></i> ' + p.kursus.length + ' kelas dalam satu paket</span>' +
+      '<h3>' + esc(p.judul) + '</h3>' + (p.deskripsi ? '<p class="teks-2">' + esc(p.deskripsi) + '</p>' : '') +
+      '<ul class="paket-isi">' + p.kursus.map(k => '<li><i class="bi bi-check-circle-fill" aria-hidden="true"></i><span class="potong">' + esc(k.judul) + '</span><small>' + k.jumlah_modul + ' modul</small></li>').join('') + '</ul></div>' +
+      '<div class="ld-paket-beli">' + hargaHtml(p.harga, p.harga_normal, 'ld-paket-harga') + beli + '</div></article>';
+  }
+
+  function bukaDetailKelas(id) {
+    const L = S.landing.data; const k = L && (L.kursus || []).find(x => x.id_kursus === id);
+    if (!k) { toast('Kelas ini tidak ditemukan atau sudah tidak dibuka.', 'peringatan'); return; }
+    const durasi = durasiPanjang(k.total_menit);
+    const ikonTipe = t => (TIPE[t] || TIPE.tautan).ikon;
+    bukaModal('<div class="modal-kepala"><div class="judul-wrap"><h2 id="modalJudul">' + esc(k.judul) + '</h2><p>' + esc(k.creator ? 'Bersama ' + k.creator : 'Kelas ' + k.kategori) + '</p></div><button type="button" class="ikon-btn" data-act="tutup-modal" aria-label="Tutup"><i class="bi bi-x-lg"></i></button></div>' +
+      '<div class="modal-isi ld-detail">' + sampulHtml(k) +
+      '<div class="ldk-meta mt-3">' + chipKat(k.kategori) + '<span class="ldk-level">' + esc(k.level) + '</span>' + (k.rating ? '<span class="rating"><i class="bi bi-star-fill"></i> ' + angkaID(k.rating) + '</span>' : '') + '</div>' +
+      '<ul class="ldk-info mt-2"><li><i class="bi bi-list-ol" aria-hidden="true"></i> ' + (k.jumlah_modul || 0) + ' modul berurutan</li>' + (durasi ? '<li><i class="bi bi-clock" aria-hidden="true"></i> sekitar ' + durasi + '</li>' : '') + '</ul>' +
+      (k.deskripsi ? '<h3 class="mt-4 mb-2">Tentang kelas ini</h3><p class="prosa">' + autolink(k.deskripsi) + '</p>' : '') +
+      (k.silabus && k.silabus.length ? '<h3 class="mt-4 mb-2">Isi kelas</h3><ol class="ld-silabus">' + k.silabus.map(m => '<li><i class="bi ' + ikonTipe(m.tipe) + '" aria-hidden="true"></i><span>' + esc(m.judul) + '</span>' + (m.durasi_menit ? '<small>' + m.durasi_menit + ' mnt</small>' : '') + '</li>').join('') + '</ol>' +
+        (k.jumlah_modul > k.silabus.length ? '<p class="teks-2 kecil mt-2">dan ' + (k.jumlah_modul - k.silabus.length) + ' modul lainnya</p>' : '') : '') +
+      '</div>' +
+      '<div class="modal-kaki ld-detail-kaki">' + (hargaHtml(k.harga, k.harga_normal, 'ldk-harga') || '<span class="catatan"></span>') +
+      '<button type="button" class="btn btn-garis" data-act="ld-bagikan" data-id="' + esc(k.id_kursus) + '"><i class="bi bi-link-45deg"></i> Salin tautan</button>' + tombolBeliHtml(k, '') + '</div>');
+  }
+  /** Tautan #kelas=ID membuka detail kelas sekali setelah katalog tersedia. */
+  function bukaDetailDariHash() {
+    const id = hashKelas();
+    if (!id || S.landing.detailHash === id || !S.landing.data || $('#layarLanding').hidden) return;
+    if (!(S.landing.data.kursus || []).some(k => k.id_kursus === id)) { if (!S.landing.memuat) S.landing.detailHash = id; return; }
+    S.landing.detailHash = id;
+    bukaDetailKelas(id);
+  }
+  function gulirKe(id) {
+    if (id === 'atas') { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    const el = document.getElementById(id); if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const h = el.querySelector('h2'); if (h) { h.setAttribute('tabindex', '-1'); setTimeout(() => { try { h.focus({ preventScroll: true }); } catch (e) { } }, 450); }
   }
 
   // ==========================================================================
@@ -496,6 +798,7 @@
   // ==========================================================================
   function tampilMasuk() {
     tampil('masuk');
+    $('#btnKeLanding').hidden = !landingAktif();
     langkahMasuk(1);
     $('#infoGoogle').innerHTML = '';
     siapkanGoogle();
@@ -864,7 +1167,7 @@
       '<div class="kk-meta">' + chipKat(k.kategori) + (k.rating ? '<span class="rating"><i class="bi bi-star-fill"></i> ' + angkaID(k.rating) + '</span>' : '') + '</div>' +
       '<h3 class="potong-2">' + esc(k.judul) + '</h3>' +
       (p ? '<div class="kk-progres"><div class="baris"><span>' + p.selesai + '/' + p.total + ' modul</span><b>' + p.persen + '%</b></div>' + barHtml(p.persen, p.persen === 100 ? 'sukses' : '') + '</div>' : '') +
-      (katalog ? '<p class="teks-2 kecil potong-2" style="padding:0 4px">' + esc(k.deskripsi) + '</p>' : '') +
+      (katalog ? '<p class="teks-2 kecil potong-2" style="padding:0 4px">' + esc(k.deskripsi) + '</p>' + hargaHtml(k.harga, k.harga_normal, 'ldk-harga kk-harga') : '') +
       '<div class="kk-kaki"><span class="avatar kecil">' + esc(inisial(k.creator)) + '</span><div class="info"><b>' + esc(k.creator || 'Tim Pengajar') + '</b><small>' + (katalog ? (k.jumlah_modul || 0) + ' modul · ' + esc(k.level) : esc(k.level) + ' · ' + fmtDurasi(p ? p.totalMenit : 0)) + '</small></div>' + aksi + '</div>' +
       '</article>';
   }
@@ -1503,7 +1806,7 @@
       '</div><div class="d-grid gap-2 mt-3">' + (adm ? '<button type="button" class="btn btn-ghost" data-act="nav" data-to="pesan"><i class="bi bi-megaphone"></i> Pengumuman</button>' : '') +
       '<button type="button" class="btn btn-ghost" data-act="nav" data-to="pengaturan"><i class="bi bi-gear"></i> Pengaturan</button><button type="button" class="btn btn-bahaya" data-act="keluar"><i class="bi bi-box-arrow-left"></i> Keluar</button></div></div></aside></div>';
   }
-  const VERSI_FE = '2.0.0';
+  const VERSI_FE = '2.1.0';
   function kartuAuthHtml(info) {
     const cid = (S.data.auth && S.data.auth.googleClientId) || info.googleClientId || '';
     return '<form class="kartu" data-kirim="auth" novalidate><div class="kartu-judul"><h2><span class="ikon-judul"><i class="bi bi-person-badge"></i></span>Login dengan Google</h2><span class="chip ' + (cid ? 'sukses' : 'netral') + ' normal-case">' + (cid ? 'Aktif' : 'Nonaktif') + '</span></div>' +
@@ -1543,6 +1846,16 @@
         '<div class="row g-3"><div class="col-md-6">' + field('KONTAK_EMAIL', 'Email kontak admin', 'email') + '</div><div class="col-md-6">' + field('TARGET_MINGGUAN_JAM', 'Target jam belajar / minggu', 'number') + '</div></div>' +
         field('URL_PORTAL', 'URL portal (GitHub Pages)', 'url', 'Tautan tombol di email. Kosongkan = otomatis memakai alamat frontend yang terakhir dibuka admin' + (info.urlFrontend ? ' (<span class="mono">' + esc(info.urlFrontend) + '</span>)' : '') + '.') +
         '<label class="switch"><input type="checkbox" id="set_EMAIL_NOTIF_AKTIF"' + (P.EMAIL_NOTIF_AKTIF === 'ya' ? ' checked' : '') + '><span class="jalur"></span><span>Kirim email saat akses diaktifkan & pengumuman</span></label><p class="galat-field" id="galatSet"></p></form>' +
+        '<form class="kartu" data-kirim="pengaturan" novalidate id="formLanding"><div class="kartu-judul"><h2><span class="ikon-judul"><i class="bi bi-window-stack"></i></span>Landing page</h2>' +
+        '<div class="d-flex gap-2"><a class="btn btn-garis btn-sm" href="' + esc(location.pathname + '#landing') + '" target="_blank" rel="noopener"><i class="bi bi-eye"></i> Lihat</a><button class="btn btn-utama btn-sm" type="submit">Simpan</button></div></div>' +
+        '<p class="teks-2 kecil mb-3">Halaman depan untuk calon pembeli. Semua kelas berstatus terbit tampil otomatis beserta harga dan tombol Beli dari Editor Roadmap. Paket Hemat diambil dari menu Member → Lynk.</p>' +
+        '<label class="switch mb-3"><input type="checkbox" id="set_LANDING_AKTIF"' + (P.LANDING_AKTIF !== 'tidak' ? ' checked' : '') + '><span class="jalur"></span><span>Tampilkan landing page. Bila dimatikan, pengunjung langsung melihat layar masuk.</span></label>' +
+        field('LANDING_JUDUL', 'Judul besar') + field('LANDING_SUB', 'Paragraf pembuka', 'area') +
+        '<div class="row g-3"><div class="col-md-6">' + field('LANDING_TOMBOL', 'Teks tombol utama') + '</div><div class="col-md-6">' + field('KONTAK_WA', 'Nomor WhatsApp admin', 'tel', 'Contoh: 6281234567890. Kosongkan bila tidak dipakai.') + '</div></div>' +
+        '<label class="switch mb-3"><input type="checkbox" id="set_LANDING_SILABUS"' + (P.LANDING_SILABUS !== 'tidak' ? ' checked' : '') + '><span class="jalur"></span><span>Tampilkan judul modul (isi kelas) di detail kelas</span></label>' +
+        '<div class="field"><label class="label" for="set_LANDING_FAQ">Tanya jawab</label><textarea class="textarea" id="set_LANDING_FAQ" data-set="LANDING_FAQ" style="min-height:170px" maxlength="5000">' + esc(P.LANDING_FAQ) + '</textarea><p class="bantuan">Satu pertanyaan per baris: <span class="kode-inline">Pertanyaan | Jawaban</span></p></div>' +
+        '<div class="field"><label class="label" for="set_LANDING_TESTIMONI">Testimoni (opsional)</label><textarea class="textarea" id="set_LANDING_TESTIMONI" data-set="LANDING_TESTIMONI" style="min-height:110px" maxlength="5000" placeholder="Rina | Kelas Desain UI | Materinya runtut, saya bisa langsung praktik.">' + esc(P.LANDING_TESTIMONI) + '</textarea><p class="bantuan">Isi hanya dengan testimoni asli dari member. Satu per baris: <span class="kode-inline">Nama | Kelas yang diikuti | Isi testimoni</span>. Kosongkan untuk menyembunyikan bagian ini.</p></div>' +
+        '<p class="galat-field"></p></form>' +
         '<div class="kartu"><div class="kartu-judul"><h2><span class="ikon-judul"><i class="bi bi-arrow-left-right"></i></span>Migrasi & sinkronisasi database</h2></div>' +
         '<p class="teks-2 kecil mb-3">Impor data dari spreadsheet EduTrack versi lama (akun Google yang sama). Spreadsheet lama hanya <b>dibaca</b>. Pencocokan memakai nama kolom, impor idempoten (aman diulang), dan status yang sudah Anda ubah di aplikasi ini tidak ditimpa.</p>' +
         '<div class="field"><label class="label" for="inMigrasi">ID atau URL spreadsheet lama</label><input class="input" id="inMigrasi" placeholder="https://docs.google.com/spreadsheets/d/…" value="' + esc(LS.get('migrasi_sumber', '')) + '"></div>' +
@@ -1563,19 +1876,34 @@
         '</div></div>' : '<div class="kartu"><div class="kartu-judul"><h2>Tentang</h2></div><p class="teks-2">' + esc(P.NAMA_APP || 'EduTrack Pro') + ' — ' + esc(P.TAGLINE || '') + '</p><p class="teks-2 kecil mt-2">Progres Anda disimpan di perangkat lebih dulu, lalu disinkronkan ke server otomatis — aman walau sinyal putus-sambung.</p></div>') +
       '</aside></div>';
   }
-  async function simpanPengaturanForm() {
+  async function simpanPengaturanForm(form) {
     const obj = {};
     $$('[data-set]').forEach(i => { obj[i.dataset.set] = i.value.trim(); });
-    obj.EMAIL_NOTIF_AKTIF = $('#set_EMAIL_NOTIF_AKTIF').checked ? 'ya' : 'tidak';
-    const g = $('#galatSet'); g.textContent = '';
-    if (obj.NAMA_APP.length < 2) { g.textContent = 'Nama aplikasi minimal 2 karakter.'; return; }
-    for (const k of ['LOGO_URL', 'URL_PORTAL']) if (obj[k] && !urlValid(obj[k])) { g.textContent = k + ' harus diawali https://'; return; }
-    if (obj.KONTAK_EMAIL && !emailValid(obj.KONTAK_EMAIL)) { g.textContent = 'Email kontak tidak valid.'; return; }
+    [['EMAIL_NOTIF_AKTIF', true], ['LANDING_AKTIF', false], ['LANDING_SILABUS', false]].forEach(([k, wajib]) => {
+      const c = $('#set_' + k); if (c) obj[k] = c.checked ? 'ya' : 'tidak'; else if (wajib) obj[k] = S.data.pengaturan[k];
+    });
+    form = form && form.querySelector ? form : $('#formLanding') || document;
+    const g = form.querySelector('.galat-field') || $('#galatSet'); g.textContent = '';
+    const tolak = pesan => { g.textContent = pesan; toast('Belum tersimpan: ' + pesan, 'galat'); };
+    if (obj.NAMA_APP.length < 2) return tolak('Nama aplikasi minimal 2 karakter.');
+    for (const k of ['LOGO_URL', 'URL_PORTAL']) if (obj[k] && !urlValid(obj[k])) return tolak(k + ' harus diawali https://');
+    if (obj.KONTAK_EMAIL && !emailValid(obj.KONTAK_EMAIL)) return tolak('Email kontak tidak valid.');
+    if (obj.KONTAK_WA) {
+      let n = obj.KONTAK_WA.replace(/[\s().-]/g, '').replace(/^\+/, '');
+      if (/^0\d/.test(n)) n = '62' + n.slice(1);
+      if (!/^[1-9]\d{7,14}$/.test(n)) return tolak('Nomor WhatsApp tidak valid. Contoh: 6281234567890');
+      obj.KONTAK_WA = n;
+    }
     const lama = Object.assign({}, S.data.pengaturan);
     S.data.pengaturan = Object.assign({}, S.data.pengaturan, obj);
     terapkanMerek(S.data.pengaturan); tandaiKotor('beranda'); breadcrumb();
-    const btn = $('#btnSimpanSet'); setTombol(btn, true, 'Menyimpan…');
-    try { S.data.pengaturan = await server('simpanPengaturan', S.token, obj); simpanSnapshot(); toast('Pengaturan tersimpan.', 'sukses'); }
+    const btn = form.querySelector('[type="submit"]') || $('#btnSimpanSet'); setTombol(btn, true, 'Menyimpan…');
+    try {
+      S.data.pengaturan = await server('simpanPengaturan', S.token, obj);
+      S.publik = Object.assign({}, S.publik || {}, { pengaturan: S.data.pengaturan }); LS.set('publik', S.publik);
+      const wa = $('#set_KONTAK_WA'); if (wa) wa.value = S.data.pengaturan.KONTAK_WA || '';
+      simpanSnapshot(); toast('Pengaturan tersimpan.', 'sukses');
+    }
     catch (e) { S.data.pengaturan = lama; terapkanMerek(lama); g.textContent = e.message; }
     finally { setTombol(btn, false); }
   }
@@ -1771,7 +2099,10 @@
       '<div class="row g-3"><div class="col-6"><div class="field"><label class="label" for="kLevel">Level</label><select class="select" id="kLevel" data-ubah="kursus-field">' + ['Pemula', 'Menengah', 'Mahir'].map(l => '<option' + (k.level === l ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></div></div>' +
       '<div class="col-6"><div class="field"><label class="label" for="kRating">Rating</label><input class="input" id="kRating" type="number" min="0" max="5" step="0.1" data-ketik="kursus-field" value="' + esc(k.rating || '') + '"></div></div></div>' +
       '<div class="field"><label class="label" for="kCreator">Instruktur / creator</label><input class="input" id="kCreator" data-ketik="kursus-field" value="' + esc(k.creator) + '" maxlength="80"></div>' +
-      '<div class="field"><label class="label" for="kUrlBeli">URL pembelian (Lynk.id)</label><input class="input" id="kUrlBeli" type="url" inputmode="url" data-ketik="kursus-field" value="' + esc(k.url_beli || '') + '" placeholder="https://lynk.id/akun-anda/produk"><p class="bantuan">Tampil sebagai tombol <b>Beli</b> di katalog member. Setelah dibayar, webhook Lynk membuka akses otomatis.</p></div>' +
+      '<div class="field"><label class="label" for="kUrlBeli">URL pembelian (Lynk.id)</label><input class="input" id="kUrlBeli" type="url" inputmode="url" data-ketik="kursus-field" value="' + esc(k.url_beli || '') + '" placeholder="https://lynk.id/akun-anda/produk"><p class="bantuan">Tampil sebagai tombol <b>Beli</b> di landing page dan katalog member. Setelah dibayar, webhook Lynk membuka akses otomatis.</p></div>' +
+      '<div class="row g-3"><div class="col-6"><div class="field"><label class="label" for="kHarga">Harga (Rp)</label><input class="input" id="kHarga" type="number" min="0" step="1000" inputmode="numeric" data-ketik="kursus-field" value="' + esc(k.harga || '') + '" placeholder="149000"></div></div>' +
+      '<div class="col-6"><div class="field"><label class="label" for="kHargaNormal">Harga coret (opsional)</label><input class="input" id="kHargaNormal" type="number" min="0" step="1000" inputmode="numeric" data-ketik="kursus-field" value="' + esc(k.harga_normal || '') + '" placeholder="249000"></div></div></div>' +
+      '<p class="bantuan" style="margin-top:-10px;margin-bottom:18px">Harga tampil di landing page. Samakan dengan harga di Lynk. Harga coret hanya tampil bila lebih tinggi dari harga.</p>' +
       '<div class="field"><label class="label" for="kDesk">Ringkasan & silabus singkat</label><textarea class="textarea" id="kDesk" data-ketik="kursus-field" maxlength="5000">' + esc(k.deskripsi) + '</textarea></div>' +
       '<div class="field"><div class="d-flex justify-content-between align-items-center mb-2"><span class="label mb-0">Cover kursus (16:9)</span><button type="button" class="btn btn-teks btn-sm" data-act="ganti-sampul"><i class="bi bi-image"></i> Ganti gambar</button></div>' +
       '<div class="sampul-edit" id="sampulEdit">' + sampulHtml(k) + '</div><input type="file" id="fileSampul" accept="image/png,image/jpeg,image/webp,image/gif" data-ubah="file-sampul" hidden>' +
@@ -1890,7 +2221,9 @@
     const k = I.kursus.get(S.editor.idKursus);
     return Object.assign({}, k, {
       judul: $('#kJudul').value.trim(), kategori: $('#kKategori').value.trim(), level: $('#kLevel').value, rating: $('#kRating').value,
-      creator: $('#kCreator').value.trim(), deskripsi: $('#kDesk').value.trim(), thumbnail_url: $('#kThumb').value.trim(), url_beli: $('#kUrlBeli') ? $('#kUrlBeli').value.trim() : (k.url_beli || ''), status_terbit: $('#kTerbit').checked ? 'terbit' : 'draf'
+      creator: $('#kCreator').value.trim(), deskripsi: $('#kDesk').value.trim(), thumbnail_url: $('#kThumb').value.trim(), url_beli: $('#kUrlBeli') ? $('#kUrlBeli').value.trim() : (k.url_beli || ''), status_terbit: $('#kTerbit').checked ? 'terbit' : 'draf',
+      harga: $('#kHarga') ? Math.max(0, Math.round(Number($('#kHarga').value) || 0)) : (k.harga || 0),
+      harga_normal: $('#kHargaNormal') ? Math.max(0, Math.round(Number($('#kHargaNormal').value) || 0)) : (k.harga_normal || 0)
     });
   }
   async function simpanKursus(segera) {
@@ -1901,6 +2234,7 @@
     if (data.judul.length < 3) return tolak('Judul kursus minimal 3 karakter.');
     if (data.thumbnail_url && !urlValid(data.thumbnail_url)) return tolak('URL cover harus diawali https://');
     if (data.url_beli && !urlValid(data.url_beli)) return tolak('URL pembelian Lynk harus diawali https:// (kosongkan bila belum dipakai).');
+    if (data.harga > 1e9 || data.harga_normal > 1e9) return tolak('Harga terlalu besar. Periksa kembali angkanya.');
     const k = I.kursus.get(data.id_kursus), lama = Object.assign({}, k);
     Object.assign(k, data, { rating: Number(data.rating) || 0 });
     tandaiKotor('beranda', 'kursus', 'belajar'); breadcrumb();
@@ -2391,6 +2725,17 @@
     'hapus-cari': () => { S.filter.cari = ''; $('#inCari').value = ''; render('kursus'); },
     'tutup-modal': () => tutupModal(),
     'tutup-banner': el => { el.closest('.banner-sync').remove(); },
+    // Landing page
+    'ke-masuk': () => { if (S.token) return AKSI['ke-dasbor'](); aturHash('#masuk'); tampilMasuk(); window.scrollTo(0, 0); },
+    'ke-dasbor': () => { aturHash(''); if (S.data) { tampil('app'); renderUlang(); } else tampilMemuat(); window.scrollTo(0, 0); },
+    'ke-landing': () => { aturHash(''); tampilLanding(); window.scrollTo(0, 0); },
+    'ld-gulir': el => gulirKe(el.dataset.ke),
+    'ld-kat': el => { S.landing.kat = el.dataset.v; S.landing.batas = 9; $$('#ldKatWrap [data-act="ld-kat"]').forEach(b => b.setAttribute('aria-pressed', b === el)); const g = $('#ldGrid'); if (g) g.innerHTML = ldGridHtml(); },
+    'ld-reset': () => { S.landing.kat = ''; S.landing.cari = ''; S.landing.batas = 9; const i = $('#ldCari'); if (i) i.value = ''; renderLdGrid(); },
+    'ld-lebih': () => { S.landing.batas += 9; renderLdGrid(); },
+    'ld-detail': el => bukaDetailKelas(el.dataset.id),
+    'ld-bagikan': el => salin(urlKelas(el.dataset.id)),
+    'ld-muat-ulang': () => { S.landing.galat = ''; renderLdGrid(); muatLanding(); },
     'tampil-darurat': () => { langkahMasuk(3); setTimeout(() => $('#inDPass').focus(), 50); },
     'masuk-kembali': () => { langkahMasuk(1); $('#inEmail').focus(); },
     'kirim-ulang': () => kirimKode(),
@@ -2456,7 +2801,7 @@
     'lynk-abaikan': abaikanOrderAksi,
     'lynk-payload': modalPayload,
     'kuras-antrean': async el => { setTombol(el, true, 'Mengirim…'); try { const r = await server('kurasAntrean'); toast(r && r.diproses ? r.diproses + ' notifikasi diproses.' : 'Antrean email kosong.', 'sukses'); } catch (e) { toast(e.message, 'galat'); } finally { setTombol(el, false); } },
-    'keluar-semua': async () => { if (!(await konfirmasi({ judul: 'Keluar dari semua perangkat?', pesan: 'Semua sesi akun ini dicabut, termasuk perangkat ini.', ya: 'Keluar semua', bahaya: true }))) return; try { await server('keluarSemuaPerangkat', S.token); } catch (e) { } hapusSesiLokal(); LS.del(kunciSnap()); S.token = null; tampilMasuk(); toast('Semua sesi telah dicabut.', 'sukses'); }
+    'keluar-semua': async () => { if (!(await konfirmasi({ judul: 'Keluar dari semua perangkat?', pesan: 'Semua sesi akun ini dicabut, termasuk perangkat ini.', ya: 'Keluar semua', bahaya: true }))) return; try { await server('keluarSemuaPerangkat', S.token); } catch (e) { } hapusSesiLokal(); LS.del(kunciSnap()); S.token = null; S.data = null; aturHash('', true); layarPublik(); toast('Semua sesi telah dicabut.', 'sukses'); }
   };
   const UBAH = {
     'filter-kategori': el => { S.filter.kategori = el.value; render('kursus'); },
@@ -2485,6 +2830,7 @@
     'hitung-email': el => { const e = pisahEmail(el.value); const salah = e.filter(x => !emailValid(x)).length; $('#akHitung').innerHTML = (e.length - salah) + ' email valid' + (salah ? ' · <span style="color:var(--bahaya-teks)">' + salah + ' tidak valid</span>' : ''); },
     'mf': el => { if (!MF) return; MF[el.dataset.f] = el.value; if (el.dataset.f === 'durasi_menit' && MF.tipe === 'video') pratinjauYt(); },
     'mf-html': el => { if (!MF) return; MF.sumber = el.value; infoHtmlMF(); },
+    'ld-cari': debounce(el => { S.landing.cari = el.value; S.landing.batas = 9; const g = $('#ldGrid'); if (g) g.innerHTML = ldGridHtml(); }, 150),
     'mf-url': el => { if (!MF) return; MF.sumber = el.value.trim(); el.classList.remove('galat'); if (MF.tipe === 'video') { pratinjauYt(); validasiYt(); } }
   };
   const KIRIM = {
@@ -2539,6 +2885,9 @@
       flushOutbox();
       if (Date.now() - S.muatTerakhir > 60000) segarkan(true);
     });
+    // Landing ⇄ layar masuk ⇄ aplikasi lewat tombol Kembali/Maju browser
+    window.addEventListener('popstate', terapkanHash);
+    window.addEventListener('hashchange', terapkanHash);
     window.addEventListener('online', () => { flushOutbox(); toast('Kembali online. Menyinkronkan…', 'info'); });
     window.addEventListener('offline', () => toast('Anda offline. Progres tetap disimpan di perangkat.', 'peringatan'));
     if (window.matchMedia) { try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (temaPilihan() === 'sistem') terapkanTema('sistem'); }); } catch (e) { } }
