@@ -306,7 +306,7 @@
       const key = e => { if (e.key === 'Escape') { e.stopPropagation(); selesai(false); } if (e.key === 'Tab') jebakFokus(kotak, e); };
       document.addEventListener('keydown', key, true);
       kotak.querySelectorAll('[data-k]').forEach(b => b.addEventListener('click', () => selesai(b.dataset.k === '1')));
-      setTimeout(() => kotak.querySelector('[data-k="1"]').focus(), 30);
+      setTimeout(() => { const b = kotak.querySelector('[data-k="1"]'); if (b) b.focus(); }, 30); // dialog bisa sudah ditutup
     });
   }
   let modalTutupCb = null;
@@ -462,6 +462,19 @@
     perbaruiKepala();
     tandaiKotor();
     if (opsi.simpan !== false) simpanSnapshot();
+    cekVersiBackend();
+  }
+  /** Admin: peringatan bila backend Apps Script lebih lama dari frontend (lupa "New version" saat deploy). */
+  function cekVersiBackend() {
+    const area = $('#bannerArea'); if (!area) return;
+    const angka = v => String(v || '0').split('.').map(n => parseInt(n, 10) || 0);
+    const lebihLama = (a, b) => { a = angka(a); b = angka(b); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); } return false; };
+    const vb = S.data && S.data.versi;
+    if (!isAdmin() || !vb || !lebihLama(vb, VERSI_FE)) { area.innerHTML = ''; return; }
+    area.innerHTML = '<div class="banner-sync peringatan" role="alert"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i><div class="isi">' +
+      '<b>Backend Apps Script masih versi ' + esc(vb) + '</b>, sedangkan tampilan sudah versi ' + VERSI_FE + '. Landing page (daftar kelas) dan harga kelas belum berfungsi sampai backend diperbarui. ' +
+      'Tempel <code>Kode.gs</code> terbaru di Apps Script, simpan, lalu <b>Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy</b> untuk setiap deployment.</div>' +
+      '<button type="button" class="ikon-btn" data-act="tutup-banner" aria-label="Tutup peringatan"><i class="bi bi-x-lg"></i></button></div>';
   }
 
   function segarkan(diam) {
@@ -540,6 +553,7 @@
     const j = Math.floor(m / 60), s = m % 60;
     return j + ' jam' + (s ? ' ' + s + ' menit' : '');
   }
+  const chipKatLd = kat => '<span class="chip normal-case ' + warnaKat(kat).kat + '">' + esc(kat || 'Umum') + '</span>';
   function urlKelas(id) { return location.origin + location.pathname + '#kelas=' + encodeURIComponent(id); }
 
   function muatLanding() {
@@ -553,13 +567,15 @@
       }
       S.publik = Object.assign({}, S.publik || {}, { pengaturan: d.pengaturan, auth: d.auth || {}, waktu: Date.now() });
       LS.set('publik', S.publik);
-      if (d.landing) { S.landing.data = d.landing; S.landing.waktu = Date.now(); LS.set('landing', { waktu: Date.now(), data: d.landing }); }
+      if (d.landing) { S.landing.data = d.landing; S.landing.waktu = Date.now(); S.landing.lama = false; LS.set('landing', { waktu: Date.now(), data: d.landing }); }
       if (!S.data) terapkanMerek(d.pengaturan);
       if (!$('#layarLanding').hidden) { if (!S.token && !landingAktif() && !hashLanding()) tampilMasuk(); else renderLanding(); }
       if (!$('#layarMasuk').hidden) { siapkanGoogle(); $('#btnKeLanding').hidden = !landingAktif(); }
     }).catch(e => {
       if (e.kode === 'METODE') { // backend versi lama belum punya aksi landing → tetap tampil dengan branding saja
-        S.landing.data = S.landing.data || { kursus: [], paket: [], statistik: {} };
+        console.warn('[EduTrack] Backend Apps Script masih versi lama (belum punya aksi "landing"). Tempel Kode.gs terbaru, simpan, lalu Deploy → Manage deployments → Edit → Version: New version → Deploy.');
+        S.landing.lama = true;
+        S.landing.data = { kursus: [], paket: [], statistik: {} };
         return muatPublik().then(() => { if (!$('#layarLanding').hidden) renderLanding(); });
       }
       console.warn('[EduTrack] landing:', e.message);
@@ -713,6 +729,7 @@
       return '<div class="ld-grid" aria-busy="true">' + [0, 1, 2].map(() => '<div class="ldk"><div class="skel" style="aspect-ratio:16/9;border-radius:0"></div><div class="ldk-isi"><div class="skel" style="height:18px;width:40%"></div><div class="skel" style="height:24px"></div><div class="skel" style="height:40px"></div></div></div>').join('') + '</div>';
     }
     const semua = L.kursus || [];
+    if (S.landing.lama) return '<div class="ld-kosong"><i class="bi bi-arrow-repeat" aria-hidden="true"></i><h3>Daftar kelas sedang diperbarui</h3><p>Muat ulang halaman ini beberapa saat lagi.</p><button type="button" class="btn btn-ghost" data-act="ld-muat-ulang"><i class="bi bi-arrow-clockwise"></i> Muat ulang</button></div>';
     if (!semua.length) {
       const wa = tautanWa('Halo, kapan kelas baru dibuka?');
       return '<div class="ld-kosong"><i class="bi bi-hourglass-split" aria-hidden="true"></i><h3>Kelas sedang disiapkan</h3><p>Belum ada kelas yang dibuka untuk umum. Tanyakan jadwalnya ke admin.</p>' + (wa ? '<a class="btn btn-ghost" href="' + esc(wa) + '" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i> Tanya admin</a>' : '') + '</div>';
@@ -745,7 +762,7 @@
     const durasi = durasiPanjang(k.total_menit);
     return '<article class="ldk">' +
       '<button type="button" class="ldk-sampul" data-act="ld-detail" data-id="' + esc(k.id_kursus) + '" aria-label="Lihat detail kelas ' + esc(k.judul) + '">' + sampulHtml(k) + '</button>' +
-      '<div class="ldk-isi"><div class="ldk-meta">' + chipKat(k.kategori) + '<span class="ldk-level">' + esc(k.level) + '</span>' + (k.rating ? '<span class="rating"><i class="bi bi-star-fill"></i> ' + angkaID(k.rating) + '</span>' : '') + '</div>' +
+      '<div class="ldk-isi"><div class="ldk-meta">' + chipKatLd(k.kategori) + '<span class="ldk-level">' + esc(k.level) + '</span>' + (k.rating ? '<span class="rating"><i class="bi bi-star-fill"></i> ' + angkaID(k.rating) + '</span>' : '') + '</div>' +
       '<h3><button type="button" data-act="ld-detail" data-id="' + esc(k.id_kursus) + '">' + esc(k.judul) + '</button></h3>' +
       (k.deskripsi ? '<p class="potong-2">' + esc(k.deskripsi) + '</p>' : '') +
       '<ul class="ldk-info"><li><i class="bi bi-list-ol" aria-hidden="true"></i> ' + (k.jumlah_modul || 0) + ' modul</li>' + (durasi ? '<li><i class="bi bi-clock" aria-hidden="true"></i> ' + durasi + '</li>' : '') + (k.creator ? '<li><i class="bi bi-person" aria-hidden="true"></i> ' + esc(k.creator) + '</li>' : '') + '</ul></div>' +
@@ -756,7 +773,7 @@
   function ldPaketHtml(p) {
     const beli = p.url_beli && urlValid(p.url_beli) ? '<a class="btn btn-utama ld-btn-besar" href="' + esc(p.url_beli) + '" target="_blank" rel="noopener" aria-label="Beli ' + esc(p.judul) + '"><i class="bi bi-bag"></i> Beli paket</a>'
       : (tautanWa('Halo, saya tertarik dengan paket "' + p.judul + '".') ? '<a class="btn btn-utama ld-btn-besar" href="' + esc(tautanWa('Halo, saya tertarik dengan paket "' + p.judul + '".')) + '" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i> Tanya admin</a>' : '');
-    return '<article class="ld-paket"><div class="ld-paket-info"><span class="chip emas"><i class="bi bi-gift"></i> ' + p.kursus.length + ' kelas dalam satu paket</span>' +
+    return '<article class="ld-paket"><div class="ld-paket-info"><span class="chip emas normal-case"><i class="bi bi-gift"></i> ' + p.kursus.length + ' kelas dalam satu paket</span>' +
       '<h3>' + esc(p.judul) + '</h3>' + (p.deskripsi ? '<p class="teks-2">' + esc(p.deskripsi) + '</p>' : '') +
       '<ul class="paket-isi">' + p.kursus.map(k => '<li><i class="bi bi-check-circle-fill" aria-hidden="true"></i><span class="potong">' + esc(k.judul) + '</span><small>' + k.jumlah_modul + ' modul</small></li>').join('') + '</ul></div>' +
       '<div class="ld-paket-beli">' + hargaHtml(p.harga, p.harga_normal, 'ld-paket-harga') + beli + '</div></article>';
@@ -769,7 +786,7 @@
     const ikonTipe = t => (TIPE[t] || TIPE.tautan).ikon;
     bukaModal('<div class="modal-kepala"><div class="judul-wrap"><h2 id="modalJudul">' + esc(k.judul) + '</h2><p>' + esc(k.creator ? 'Bersama ' + k.creator : 'Kelas ' + k.kategori) + '</p></div><button type="button" class="ikon-btn" data-act="tutup-modal" aria-label="Tutup"><i class="bi bi-x-lg"></i></button></div>' +
       '<div class="modal-isi ld-detail">' + sampulHtml(k) +
-      '<div class="ldk-meta mt-3">' + chipKat(k.kategori) + '<span class="ldk-level">' + esc(k.level) + '</span>' + (k.rating ? '<span class="rating"><i class="bi bi-star-fill"></i> ' + angkaID(k.rating) + '</span>' : '') + '</div>' +
+      '<div class="ldk-meta mt-3">' + chipKatLd(k.kategori) + '<span class="ldk-level">' + esc(k.level) + '</span>' + (k.rating ? '<span class="rating"><i class="bi bi-star-fill"></i> ' + angkaID(k.rating) + '</span>' : '') + '</div>' +
       '<ul class="ldk-info mt-2"><li><i class="bi bi-list-ol" aria-hidden="true"></i> ' + (k.jumlah_modul || 0) + ' modul berurutan</li>' + (durasi ? '<li><i class="bi bi-clock" aria-hidden="true"></i> sekitar ' + durasi + '</li>' : '') + '</ul>' +
       (k.deskripsi ? '<h3 class="mt-4 mb-2">Tentang kelas ini</h3><p class="prosa">' + autolink(k.deskripsi) + '</p>' : '') +
       (k.silabus && k.silabus.length ? '<h3 class="mt-4 mb-2">Isi kelas</h3><ol class="ld-silabus">' + k.silabus.map(m => '<li><i class="bi ' + ikonTipe(m.tipe) + '" aria-hidden="true"></i><span>' + esc(m.judul) + '</span>' + (m.durasi_menit ? '<small>' + m.durasi_menit + ' mnt</small>' : '') + '</li>').join('') + '</ol>' +
