@@ -2117,9 +2117,11 @@
       '<div class="col-6"><div class="field"><label class="label" for="kRating">Rating</label><input class="input" id="kRating" type="number" min="0" max="5" step="0.1" data-ketik="kursus-field" value="' + esc(k.rating || '') + '"></div></div></div>' +
       '<div class="field"><label class="label" for="kCreator">Instruktur / creator</label><input class="input" id="kCreator" data-ketik="kursus-field" value="' + esc(k.creator) + '" maxlength="80"></div>' +
       '<div class="field"><label class="label" for="kUrlBeli">URL pembelian (Lynk.id)</label><input class="input" id="kUrlBeli" type="url" inputmode="url" data-ketik="kursus-field" value="' + esc(k.url_beli || '') + '" placeholder="https://lynk.id/akun-anda/produk"><p class="bantuan">Tampil sebagai tombol <b>Beli</b> di landing page dan katalog member. Setelah dibayar, webhook Lynk membuka akses otomatis.</p></div>' +
-      '<div class="row g-3"><div class="col-6"><div class="field"><label class="label" for="kHarga">Harga (Rp)</label><input class="input" id="kHarga" type="number" min="0" step="1000" inputmode="numeric" data-ketik="kursus-field" value="' + esc(k.harga || '') + '" placeholder="149000"></div></div>' +
-      '<div class="col-6"><div class="field"><label class="label" for="kHargaNormal">Harga coret (opsional)</label><input class="input" id="kHargaNormal" type="number" min="0" step="1000" inputmode="numeric" data-ketik="kursus-field" value="' + esc(k.harga_normal || '') + '" placeholder="249000"></div></div></div>' +
-      '<p class="bantuan" style="margin-top:-10px;margin-bottom:18px">Harga tampil di landing page. Samakan dengan harga di Lynk. Harga coret hanya tampil bila lebih tinggi dari harga.</p>' +
+      '<div class="field"><div class="harga-grid">' +
+      '<div><label class="label" for="kHarga">Harga</label><div class="input-rp"><span aria-hidden="true">Rp</span><input class="input" id="kHarga" type="text" inputmode="numeric" autocomplete="off" maxlength="13" data-ketik="kursus-harga" value="' + esc(fmtRibuan(k.harga)) + '" placeholder="149.000" aria-describedby="bantuHarga"></div></div>' +
+      '<div><label class="label" for="kHargaNormal">Harga coret</label><div class="input-rp"><span aria-hidden="true">Rp</span><input class="input" id="kHargaNormal" type="text" inputmode="numeric" autocomplete="off" maxlength="13" data-ketik="kursus-harga" value="' + esc(fmtRibuan(k.harga_normal)) + '" placeholder="249.000" aria-describedby="bantuHarga"></div></div>' +
+      '</div><div class="pratinjau-harga" id="pratinjauHarga" aria-live="polite">' + pratinjauHargaHtml(k.harga, k.harga_normal) + '</div>' +
+      '<p class="bantuan" id="bantuHarga">Samakan dengan harga di Lynk. Harga coret boleh dikosongkan; hanya tampil bila lebih tinggi dari harga.</p></div>' +
       '<div class="field"><label class="label" for="kDesk">Ringkasan & silabus singkat</label><textarea class="textarea" id="kDesk" data-ketik="kursus-field" maxlength="5000">' + esc(k.deskripsi) + '</textarea></div>' +
       '<div class="field"><div class="d-flex justify-content-between align-items-center mb-2"><span class="label mb-0">Cover kursus (16:9)</span><button type="button" class="btn btn-teks btn-sm" data-act="ganti-sampul"><i class="bi bi-image"></i> Ganti gambar</button></div>' +
       '<div class="sampul-edit" id="sampulEdit">' + sampulHtml(k) + '</div><input type="file" id="fileSampul" accept="image/png,image/jpeg,image/webp,image/gif" data-ubah="file-sampul" hidden>' +
@@ -2239,8 +2241,8 @@
     return Object.assign({}, k, {
       judul: $('#kJudul').value.trim(), kategori: $('#kKategori').value.trim(), level: $('#kLevel').value, rating: $('#kRating').value,
       creator: $('#kCreator').value.trim(), deskripsi: $('#kDesk').value.trim(), thumbnail_url: $('#kThumb').value.trim(), url_beli: $('#kUrlBeli') ? $('#kUrlBeli').value.trim() : (k.url_beli || ''), status_terbit: $('#kTerbit').checked ? 'terbit' : 'draf',
-      harga: $('#kHarga') ? Math.max(0, Math.round(Number($('#kHarga').value) || 0)) : (k.harga || 0),
-      harga_normal: $('#kHargaNormal') ? Math.max(0, Math.round(Number($('#kHargaNormal').value) || 0)) : (k.harga_normal || 0)
+      harga: $('#kHarga') ? angkaDariRupiah($('#kHarga').value) : (k.harga || 0),
+      harga_normal: $('#kHargaNormal') ? angkaDariRupiah($('#kHargaNormal').value) : (k.harga_normal || 0)
     });
   }
   async function simpanKursus(segera) {
@@ -2265,6 +2267,26 @@
     finally { if (segera) setTombol(btn, false); }
   }
   const autosaveKursus = debounce(() => simpanKursus(false), 1200);
+  // ---- Input harga: titik ribuan saat mengetik (149.000), kursor tetap di tempatnya ----
+  const angkaDariRupiah = v => Math.min(1e10, Number(String(v || '').replace(/\D/g, '')) || 0);
+  const fmtRibuan = n => (Number(n) > 0 ? Math.round(Number(n)).toLocaleString('id-ID') : '');
+  function formatInputRupiah(el) {
+    const v = el.value, pos = el.selectionStart === null ? v.length : el.selectionStart;
+    const digitKanan = v.slice(pos).replace(/\D/g, '').length; // jumlah digit di kanan kursor
+    const digit = v.replace(/\D/g, '').replace(/^0+(?=\d)/, '').slice(0, 10);
+    const baru = digit ? Number(digit).toLocaleString('id-ID') : '';
+    if (baru === v) return;
+    el.value = baru;
+    let i = baru.length, n = 0; // letakkan kursor sehingga digit di kanannya tetap sama
+    while (i > 0 && n < digitKanan) { i--; if (/\d/.test(baru[i])) n++; }
+    try { el.setSelectionRange(i, i); } catch (e) { }
+  }
+  function pratinjauHargaHtml(harga, normal) {
+    harga = Number(harga) || 0; normal = Number(normal) || 0;
+    if (!harga) return '<i class="bi bi-info-circle" aria-hidden="true"></i><span>Harga kosong: kartu kelas tampil tanpa harga, hanya tombol Beli.</span>';
+    return '<span>Tampil di landing:</span>' + hargaHtml(harga, normal, 'ldk-harga') +
+      (normal && normal <= harga ? '<span class="pratinjau-catatan">Harga coret diabaikan karena tidak lebih tinggi dari harga.</span>' : '');
+  }
   async function unggahSampul(file) {
     const st = $('#statusSampul');
     if (!/^image\//.test(file.type)) { st.textContent = 'Pilih berkas gambar.'; return; }
@@ -2842,6 +2864,11 @@
     'cari-akses': debounce(el => { S.adm.cariAkses = el.value; S.adm.batas = 100; const t = $('#tabelAkses'); if (t) { const wrap = document.createElement('div'); wrap.innerHTML = tabelAksesHtml(); t.replaceWith(wrap.querySelector('#tabelAkses')); } }, 200),
     'cari-progres': debounce(el => { S.adm.cariProgres = el.value; S.adm.batas = 100; const pos = el.selectionStart; render('progres'); const i = $('[data-ketik="cari-progres"]'); if (i) { i.focus(); try { i.setSelectionRange(pos, pos); } catch (e) { } } }, 250),
     'kursus-field': () => autosaveKursus(),
+    'kursus-harga': el => {
+      formatInputRupiah(el);
+      const p = $('#pratinjauHarga'); if (p) p.innerHTML = pratinjauHargaHtml(angkaDariRupiah($('#kHarga').value), angkaDariRupiah($('#kHargaNormal').value));
+      autosaveKursus();
+    },
     'cari-lynk': debounce(el => { S.adm.cariLynk = el.value; S.adm.batas = 100; segarTabelLynk(); }, 150),
     'catatan': debounce(el => { LS.set('catatan_' + el.dataset.id, el.value); const s = $('#catatanStatus'); if (s) s.textContent = 'Tersimpan di perangkat ' + new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }); }, 400),
     'hitung-email': el => { const e = pisahEmail(el.value); const salah = e.filter(x => !emailValid(x)).length; $('#akHitung').innerHTML = (e.length - salah) + ' email valid' + (salah ? ' · <span style="color:var(--bahaya-teks)">' + salah + ' tidak valid</span>' : ''); },
