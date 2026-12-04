@@ -702,11 +702,13 @@
   /** Visual hero: roadmap kelas sungguhan (judul modul pertama) yang "tergambar" saat halaman dibuka. */
   function ldPetaHtml(L) {
     const list = (L && L.kursus) || [];
-    const k = list.find(x => x.silabus && x.silabus.length >= 3) || null;
+    // Kelas pilihan admin (Pengaturan → LANDING_PETA_KURSUS) lebih dulu; bila kosong, kelas pertama yang punya ≥3 modul
+    const pilih = L && L.peta && L.peta.silabus && L.peta.silabus.length ? L.peta : null;
+    const k = pilih || list.find(x => x.silabus && x.silabus.length >= 3) || null;
     const langkah = k ? k.silabus.slice(0, 5).map(m => ({ judul: m.judul, menit: m.durasi_menit }))
       : [{ judul: 'Kenali dasar-dasarnya' }, { judul: 'Praktik terpandu' }, { judul: 'Studi kasus' }, { judul: 'Proyek akhir' }];
     const total = k ? k.silabus.length : langkah.length;
-    const kini = Math.min(2, langkah.length - 2);
+    const kini = Math.max(0, Math.min(2, langkah.length - 2));
     const w = warnaKat(k ? k.kategori : '');
     const durasi = k ? durasiPanjang(k.total_menit) : '';
     const animasi = L && !S.landing.animasi; // gerak hanya sekali: saat katalog pertama kali tampil
@@ -1849,7 +1851,7 @@
       '</div><div class="d-grid gap-2 mt-3">' + (adm ? '<button type="button" class="btn btn-ghost" data-act="nav" data-to="pesan"><i class="bi bi-megaphone"></i> Pengumuman</button>' : '') +
       '<button type="button" class="btn btn-ghost" data-act="nav" data-to="pengaturan"><i class="bi bi-gear"></i> Pengaturan</button><button type="button" class="btn btn-bahaya" data-act="keluar"><i class="bi bi-box-arrow-left"></i> Keluar</button></div></div></aside></div>';
   }
-  const VERSI_FE = '2.1.0';
+  const VERSI_FE = '2.2.1';
   function kartuAuthHtml(info) {
     const cid = (S.data.auth && S.data.auth.googleClientId) || info.googleClientId || '';
     return '<form class="kartu" data-kirim="auth" novalidate><div class="kartu-judul"><h2><span class="ikon-judul"><i class="bi bi-person-badge"></i></span>Login dengan Google</h2><span class="chip ' + (cid ? 'sukses' : 'netral') + ' normal-case">' + (cid ? 'Aktif' : 'Nonaktif') + '</span></div>' +
@@ -1873,6 +1875,9 @@
   }
   function renderPengaturan() {
     const el = $('#v-pengaturan'), adm = isAdmin(), t = temaPilihan(), P = S.data.pengaturan || {}, info = S.data.info || {};
+    // Pilihan kelas untuk roadmap hero: hanya kelas terbit (yang tampil di landing)
+    const petaOpsi = '<option value="">Otomatis (kelas pertama yang punya 3 modul atau lebih)</option>' +
+      (S.data.kursus || []).filter(k => k.status_terbit === 'terbit').map(k => '<option value="' + esc(k.id_kursus) + '"' + (P.LANDING_PETA_KURSUS === k.id_kursus ? ' selected' : '') + '>' + esc(k.judul) + '</option>').join('');
     const field = (k, label, tipe, bantu) => '<div class="field"><label class="label" for="set_' + k + '">' + label + '</label>' + (tipe === 'area' ? '<textarea class="textarea" id="set_' + k + '" data-set="' + k + '" style="min-height:80px">' + esc(P[k]) + '</textarea>' : '<input class="input" id="set_' + k + '" data-set="' + k + '" value="' + esc(P[k]) + '"' + (tipe ? ' type="' + tipe + '"' : '') + '>') + (bantu ? '<p class="bantuan">' + bantu + '</p>' : '') + '</div>';
     el.innerHTML = '<div class="kepala-halaman"><div><h1>Pengaturan</h1><p>' + (adm ? 'Tampilan, identitas portal, integrasi Google Workspace, dan migrasi data.' : 'Atur tampilan dan data di perangkat ini.') + '</p></div></div>' +
       '<div class="tata-2"><div class="kolom">' +
@@ -1894,6 +1899,7 @@
         '<p class="teks-2 kecil mb-3">Halaman depan untuk calon pembeli. Semua kelas berstatus terbit tampil otomatis beserta harga dan tombol Beli dari Editor Roadmap. Paket Hemat diambil dari menu Member → Lynk.</p>' +
         '<label class="switch mb-3"><input type="checkbox" id="set_LANDING_AKTIF"' + (P.LANDING_AKTIF !== 'tidak' ? ' checked' : '') + '><span class="jalur"></span><span>Tampilkan landing page. Bila dimatikan, pengunjung langsung melihat layar masuk.</span></label>' +
         field('LANDING_JUDUL', 'Judul besar') + field('LANDING_SUB', 'Paragraf pembuka', 'area') +
+        '<div class="field"><label class="label" for="set_LANDING_PETA_KURSUS">Kelas di roadmap hero</label><select class="select" id="set_LANDING_PETA_KURSUS" data-set="LANDING_PETA_KURSUS">' + petaOpsi + '</select><p class="bantuan">Roadmap di bagian atas landing page menampilkan kelas yang Anda pilih di sini. Hanya kelas berstatus terbit yang bisa dipilih.</p></div>' +
         '<div class="row g-3"><div class="col-md-6">' + field('LANDING_TOMBOL', 'Teks tombol utama') + '</div><div class="col-md-6">' + field('KONTAK_WA', 'Nomor WhatsApp admin', 'tel', 'Contoh: 6281234567890. Kosongkan bila tidak dipakai.') + '</div></div>' +
         '<label class="switch mb-3"><input type="checkbox" id="set_LANDING_SILABUS"' + (P.LANDING_SILABUS !== 'tidak' ? ' checked' : '') + '><span class="jalur"></span><span>Tampilkan judul modul (isi kelas) di detail kelas</span></label>' +
         '<div class="field"><label class="label" for="set_LANDING_FAQ">Tanya jawab</label><textarea class="textarea" id="set_LANDING_FAQ" data-set="LANDING_FAQ" style="min-height:170px" maxlength="5000">' + esc(P.LANDING_FAQ) + '</textarea><p class="bantuan">Satu pertanyaan per baris: <span class="kode-inline">Pertanyaan | Jawaban</span></p></div>' +
