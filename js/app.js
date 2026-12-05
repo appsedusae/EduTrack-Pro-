@@ -705,7 +705,10 @@
     // Kelas pilihan admin (Pengaturan → LANDING_PETA_KURSUS) lebih dulu; bila kosong, kelas pertama yang punya ≥3 modul
     const pilih = L && L.peta && L.peta.silabus && L.peta.silabus.length ? L.peta : null;
     const k = pilih || list.find(x => x.silabus && x.silabus.length >= 3) || null;
-    const langkah = k ? k.silabus.slice(0, 5).map(m => ({ judul: m.judul, menit: m.durasi_menit }))
+    // Thumbnail kelas diambil dari katalog (data kelas yang sama dengan kartu di daftar kelas)
+    const kk = k ? (list.find(x => x.id_kursus === k.id_kursus) || k) : null;
+    const thumb = !!(kk && kk.thumbnail_url && urlValid(kk.thumbnail_url));
+    const langkah = k ? k.silabus.slice(0, thumb ? 4 : 5).map(m => ({ judul: m.judul, menit: m.durasi_menit }))
       : [{ judul: 'Kenali dasar-dasarnya' }, { judul: 'Praktik terpandu' }, { judul: 'Studi kasus' }, { judul: 'Proyek akhir' }];
     const total = k ? k.silabus.length : langkah.length;
     const kini = Math.max(0, Math.min(2, langkah.length - 2));
@@ -1189,10 +1192,10 @@
     const t = e.target;
     if (t && t.tagName === 'IMG' && t.dataset && t.dataset.sampul) sampulGagal(t);
   }, true);
-  function sampulHtml(k, ekstra) {
+  function sampulHtml(k, ekstra, segera) {
     const w = warnaKat(k.kategori);
     const isi = k.thumbnail_url && urlValid(k.thumbnail_url)
-      ? '<img src="' + esc(k.thumbnail_url) + '" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-sampul="1">' : '';
+      ? '<img src="' + esc(k.thumbnail_url) + '" alt="" loading="' + (segera ? 'eager' : 'lazy') + '" decoding="async" referrerpolicy="no-referrer" data-sampul="1">' : '';
     return '<div class="sampul">' + '<div class="sampul-gen ' + w.g + '"><i class="bi ' + w.ikon + '" aria-hidden="true"></i><b>' + esc(k.judul) + '</b></div>' + isi + (ekstra || '') + '</div>';
   }
   function kartuKursus(k, mode) {
