@@ -716,8 +716,9 @@
     const durasi = k ? durasiPanjang(k.total_menit) : '';
     const animasi = L && !S.landing.animasi; // gerak hanya sekali: saat katalog pertama kali tampil
     if (animasi) S.landing.animasi = true;
-    return '<figure class="ld-peta' + (animasi ? ' animasi' : '') + '" aria-label="' + (k ? 'Contoh roadmap kelas ' + esc(k.judul) : 'Contoh roadmap kelas') + '">' +
-      '<div class="ld-peta-kepala"><span class="ld-peta-ikon ' + w.g + '"><i class="bi ' + w.ikon + '" aria-hidden="true"></i></span><div class="ld-peta-judul"><b>' + esc(k ? k.judul : 'Contoh roadmap kelas') + '</b><small>' + total + ' modul' + (durasi ? ', ' + durasi : '') + '</small></div></div>' +
+    return '<figure class="ld-peta' + (animasi ? ' animasi' : '') + (thumb ? ' bersampul' : '') + '" aria-label="' + (k ? 'Contoh roadmap kelas ' + esc(k.judul) : 'Contoh roadmap kelas') + '">' +
+      (thumb ? '<button type="button" class="ld-peta-sampul" data-act="ld-detail" data-id="' + esc(kk.id_kursus) + '" aria-label="Lihat detail kelas ' + esc(kk.judul) + '">' + sampulHtml(kk, '', true) + '</button>' : '') +
+      '<div class="ld-peta-kepala">' + (thumb ? '' : '<span class="ld-peta-ikon ' + w.g + '"><i class="bi ' + w.ikon + '" aria-hidden="true"></i></span>') + '<div class="ld-peta-judul"><b>' + esc(k ? k.judul : 'Contoh roadmap kelas') + '</b><small>' + total + ' modul' + (durasi ? ', ' + durasi : '') + '</small></div></div>' +
       '<ol class="ld-jalur">' + langkah.map((m, i) => {
         const st = i < kini ? 'selesai' : i === kini ? 'kini' : 'kunci';
         const ket = st === 'selesai' ? 'Selesai' : st === 'kini' ? 'Sedang dipelajari' : 'Terbuka setelah modul sebelumnya';
